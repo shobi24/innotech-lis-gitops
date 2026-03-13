@@ -1,0 +1,121 @@
+# =============================================================================
+# values-dev.yaml — DEV Environment
+# คุณสมบัติ: resource น้อย, debug เปิด, single replica, mock external services
+# =============================================================================
+
+global:
+  imageRegistry: "123456789.dkr.ecr.ap-southeast-1.amazonaws.com"
+  environment: dev
+  storageClass: "gp2"
+
+islimCore:
+  replicaCount: 1
+  image:
+    tag: "dev-latest"        # ดึง image จาก branch dev
+    pullPolicy: Always       # Always pull เพื่อได้ latest code
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "256Mi"
+    limits:
+      cpu: "500m"
+      memory: "1Gi"
+  env:
+    LOG_LEVEL: "DEBUG"
+    DB_POOL_SIZE: "3"
+    DB_MAX_OVERFLOW: "5"
+    ENABLE_SWAGGER: "true"   # เปิด Swagger UI ใน dev
+    MOCK_EXTERNAL: "false"
+  autoscaling:
+    enabled: false
+
+islimGateway:
+  replicaCount: 1
+  image:
+    tag: "dev-latest"
+    pullPolicy: Always
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "250m"
+      memory: "512Mi"
+  env:
+    LOG_LEVEL: "DEBUG"
+    FHIR_VALIDATE_STRICT: "false"   # ผ่อนปรน validation ใน dev
+
+islimUi:
+  replicaCount: 1
+  image:
+    tag: "dev-latest"
+    pullPolicy: Always
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "100m"
+      memory: "128Mi"
+
+aiMtec:
+  replicaCount: 1
+  image:
+    tag: "dev-latest"
+    pullPolicy: Always
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "512Mi"
+    limits:
+      cpu: "1000m"
+      memory: "2Gi"
+
+dataPipeline:
+  schedule: "0 * * * *"    # Hourly (ลด frequency ใน dev)
+
+rabbitmq:
+  replicaCount: 1           # Single node ใน dev
+  persistence:
+    size: 2Gi
+
+redis:
+  master:
+    persistence:
+      size: 1Gi
+
+ingress:
+  className: "nginx"
+  hosts:
+    - host: lis-dev.internal.company.com
+      paths:
+        - path: /
+          pathType: Prefix
+          service: islimUi
+        - path: /api
+          pathType: Prefix
+          service: islimCore
+        - path: /gateway
+          pathType: Prefix
+          service: islimGateway
+        - path: /rabbitmq
+          pathType: Prefix
+          service: rabbitmq-management
+  tls: []                   # ไม่ต้องใช้ TLS ใน dev (หรือใช้ self-signed)
+
+database:
+  host: "dev-sqlserver.internal.company.com"
+  port: 1433
+  name: "lab_dev"
+  existingSecret: "db-secret-dev"
+
+monitoring:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+
+networkPolicy:
+  enabled: false            # ปิดใน dev เพื่อ debug ง่าย
+
+podDisruptionBudget:
+  enabled: false

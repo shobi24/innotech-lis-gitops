@@ -1,0 +1,36 @@
+---
+# =============================================================================
+# kustomize/overlays/sit/kustomization.yaml
+# =============================================================================
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: lis-sit
+
+bases:
+  - ../../base
+
+helmCharts:
+  - name: lis-chart
+    releaseName: lis-sit
+    namespace: lis-sit
+    version: 1.0.0
+    repo: oci://123456789.dkr.ecr.ap-southeast-1.amazonaws.com/helm
+    valuesFile: ../../../helm/lis-chart/values.yaml
+    additionalValuesFiles:
+      - ../../../helm/lis-chart/values-sit.yaml
+
+commonLabels:
+  environment: sit
+
+images:
+  - name: islim/core
+    newTag: sit-latest
+  - name: islim/gateway
+    newTag: sit-latest
+  - name: islim/ui
+    newTag: sit-latest
+  - name: islim/ai-mtec
+    newTag: sit-latest
+  - name: islim/pipeline
+    newTag: sit-latest

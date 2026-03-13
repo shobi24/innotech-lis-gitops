@@ -1,0 +1,117 @@
+# =============================================================================
+# values-sit.yaml — SIT (System Integration Test) Environment
+# คุณสมบัติ: ใกล้เคียง production, test integration กับ HIS จริง, logs ละเอียด
+# =============================================================================
+
+global:
+  imageRegistry: "123456789.dkr.ecr.ap-southeast-1.amazonaws.com"
+  environment: sit
+  storageClass: "gp2"
+
+islimCore:
+  replicaCount: 2
+  image:
+    tag: "sit-latest"
+    pullPolicy: Always
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "512Mi"
+    limits:
+      cpu: "1000m"
+      memory: "2Gi"
+  env:
+    LOG_LEVEL: "INFO"
+    DB_POOL_SIZE: "5"
+    DB_MAX_OVERFLOW: "10"
+    ENABLE_SWAGGER: "true"
+    FHIR_ENDPOINT: "https://his-sit.hospital.com/fhir"
+  autoscaling:
+    enabled: false
+
+islimGateway:
+  replicaCount: 2
+  image:
+    tag: "sit-latest"
+    pullPolicy: Always
+  resources:
+    requests:
+      cpu: "200m"
+      memory: "256Mi"
+    limits:
+      cpu: "500m"
+      memory: "1Gi"
+  env:
+    LOG_LEVEL: "INFO"
+    FHIR_VALIDATE_STRICT: "true"   # เปิด strict validation ใน SIT
+
+islimUi:
+  replicaCount: 1
+  image:
+    tag: "sit-latest"
+    pullPolicy: Always
+
+aiMtec:
+  replicaCount: 1
+  image:
+    tag: "sit-latest"
+    pullPolicy: Always
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "1Gi"
+    limits:
+      cpu: "2000m"
+      memory: "4Gi"
+
+dataPipeline:
+  schedule: "*/30 * * * *"   # ทุก 30 นาที เหมือน production
+
+rabbitmq:
+  replicaCount: 1
+  persistence:
+    size: 5Gi
+
+redis:
+  master:
+    persistence:
+      size: 2Gi
+
+ingress:
+  className: "nginx"
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    cert-manager.io/cluster-issuer: "letsencrypt-staging"   # staging cert ใน SIT
+  hosts:
+    - host: lis-sit.internal.company.com
+      paths:
+        - path: /
+          pathType: Prefix
+          service: islimUi
+        - path: /api
+          pathType: Prefix
+          service: islimCore
+        - path: /gateway
+          pathType: Prefix
+          service: islimGateway
+  tls:
+    - secretName: lis-sit-tls
+      hosts:
+        - lis-sit.internal.company.com
+
+database:
+  host: "sit-sqlserver.internal.company.com"
+  port: 1433
+  name: "lab_sit"
+  existingSecret: "db-secret-sit"
+
+monitoring:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+
+networkPolicy:
+  enabled: true    # เปิดใน SIT เพื่อ test network isolation
+
+podDisruptionBudget:
+  enabled: false

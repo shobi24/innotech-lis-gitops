@@ -1,0 +1,125 @@
+# =============================================================================
+# argocd/appsets/lis-appset.yaml
+# ApplicationSet — สร้าง ArgoCD Application อัตโนมัติสำหรับทุก environment
+# ใช้ List Generator + Matrix Generator
+# =============================================================================
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: lis-appset
+  namespace: argocd
+spec:
+  # Strategy: sync ทีละ environment (ไม่ทำพร้อมกัน)
+  strategy:
+    type: RollingSync
+    rollingSync:
+      steps:
+        - matchExpressions:
+            - key: environment
+              operator: In
+              values: [dev]
+        - matchExpressions:
+            - key: environment
+              operator: In
+              values: [sit]
+        - matchExpressions:
+            - key: environment
+              operator: In
+              values: [uat]
+        - matchExpressions:
+            - key: environment
+              operator: In
+              values: [production]
+
+  generators:
+    - list:
+        elements:
+          # -----------------------------------------------
+          - environment: dev
+            namespace: lis-dev
+            cluster: https://kubernetes.default.svc
+            valuesFile: values-dev.yaml
+            autoSync: "true"
+            selfHeal: "true"
+            prune: "true"
+            imageTagPattern: "^dev-.*"
+            imageUpdateStrategy: latest
+            revisionHistoryLimit: "5"
+          # -----------------------------------------------
+          - environment: sit
+            namespace: lis-sit
+            cluster: https://kubernetes.default.svc
+            valuesFile: values-sit.yaml
+            autoSync: "true"
+            selfHeal: "true"
+            prune: "false"
+            imageTagPattern: "^sit-.*"
+            imageUpdateStrategy: latest
+            revisionHistoryLimit: "10"
+          # -----------------------------------------------
+          - environment: uat
+            namespace: lis-uat
+            cluster: https://uat-eks-cluster.company.com
+            valuesFile: values-uat.yaml
+            autoSync: "false"
+            selfHeal: "false"
+            prune: "false"
+            imageTagPattern: "^\\d+\\.\\d+\\.\\d+-rc\\d+$"
+            imageUpdateStrategy: semver
+            revisionHistoryLimit: "20"
+          # -----------------------------------------------
+          - environment: production
+            namespace: lis-production
+            cluster: https://prod-eks-cluster.company.com
+            valuesFile: values-production.yaml
+            autoSync: "false"
+            selfHeal: "false"
+            prune: "false"
+            imageTagPattern: "^\\d+\\.\\d+\\.\\d+$"
+            imageUpdateStrategy: semver
+            revisionHistoryLimit: "50"
+
+  template:
+    metadata:
+      name: "lis-{{environment}}"
+      namespace: argocd
+      labels:
+        environment: "{{environment}}"
+        team: lis
+        app.kubernetes.io/part-of: lis-system
+      annotations:
+        # ArgoCD Image Updater annotations
+        argocd-image-updater.argoproj.io/image-list: >
+          core=123456789.dkr.ecr.ap-southeast-1.amazonaws.com/islim/core,
+          gateway=123456789.dkr.ecr.ap-southeast-1.amazonaws.com/islim/gateway,
+          ui=123456789.dkr.ecr.ap-southeast-1.amazonaws.com/islim/ui
+        argocd-image-updater.argoproj.io/core.allow-tags: "regexp:{{imageTagPattern}}"
+        argocd-image-updater.argoproj.io/core.update-strategy: "{{imageUpdateStrategy}}"
+        argocd-image-updater.argoproj.io/write-back-method: git
+        # Slack notifications
+        notifications.argoproj.io/subscribe.on-sync-succeeded.slack: lis-deployments
+        notifications.argoproj.io/subscribe.on-sync-failed.slack: lis-alerts
+    spec:
+      project: lis-project
+      source:
+        repoURL: https://gitlab.company.com/lis/lis-gitops.git
+        targetRevision: HEAD
+        path: "kustomize/overlays/{{environment}}"
+      destination:
+        server: "{{cluster}}"
+        namespace: "{{namespace}}"
+      syncPolicy:
+        automated:
+          prune: "{{prune}}"
+          selfHeal: "{{selfHeal}}"
+        syncOptions:
+          - CreateNamespace=true
+          - ApplyOutOfSyncOnly=true
+          - PruneLast=true
+        retry:
+          limit: 3
+          backoff:
+            duration: 10s
+            factor: 2
+            maxDuration: 5m
+      revisionHistoryLimit: "{{revisionHistoryLimit}}"

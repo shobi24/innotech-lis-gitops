@@ -1,0 +1,60 @@
+# =============================================================================
+# kustomize/overlays/production/kustomization.yaml
+# PRODUCTION environment overlay - HA, strict security
+# =============================================================================
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: lis-production
+
+bases:
+  - ../../base
+
+helmCharts:
+  - name: lis-chart
+    releaseName: lis-production
+    namespace: lis-production
+    version: 1.0.0
+    repo: oci://123456789.dkr.ecr.ap-southeast-1.amazonaws.com/helm
+    valuesFile: ../../../helm/lis-chart/values.yaml
+    additionalValuesFiles:
+      - ../../../helm/lis-chart/values-production.yaml
+
+patches:
+  - path: patches/production-replicas.yaml
+  - path: patches/production-affinity.yaml
+  - path: patches/production-security-context.yaml
+
+# ServiceAccount with Production IAM Role (IRSA)
+patches:
+  - patch: |-
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: lis-serviceaccount
+        namespace: lis-production
+        annotations:
+          eks.amazonaws.com/role-arn: "arn:aws:iam::123456789:role/lis-production-sa-role"
+
+commonLabels:
+  environment: production
+  criticality: high
+  data-classification: healthcare-phi
+
+commonAnnotations:
+  prometheus.io/scrape: "true"
+  # PagerDuty integration
+  pagerduty.com/service-id: "PXXXXXXX"
+
+# Strict image policies - no 'latest' tags allowed
+images:
+  - name: islim/core
+    newTag: ""          # MUST be set by ArgoCD image updater or CI/CD
+  - name: islim/gateway
+    newTag: ""
+  - name: islim/ui
+    newTag: ""
+  - name: islim/ai-mtec
+    newTag: ""
+  - name: islim/pipeline
+    newTag: ""

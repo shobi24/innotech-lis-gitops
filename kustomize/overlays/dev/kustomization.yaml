@@ -1,0 +1,66 @@
+# =============================================================================
+# kustomize/overlays/dev/kustomization.yaml
+# DEV environment overlay
+# =============================================================================
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: lis-dev
+
+# Reference base
+bases:
+  - ../../base
+
+# Helm values override สำหรับ dev
+helmCharts:
+  - name: lis-chart
+    releaseName: lis-dev
+    namespace: lis-dev
+    version: 1.0.0
+    repo: oci://123456789.dkr.ecr.ap-southeast-1.amazonaws.com/helm
+    valuesFile: ../../../helm/lis-chart/values.yaml
+    additionalValuesFiles:
+      - ../../../helm/lis-chart/values-dev.yaml
+
+# Patch: เพิ่ม debug label และ annotations
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: lis-dev-lis-chart-core
+        namespace: lis-dev
+        labels:
+          debug-enabled: "true"
+  - path: patches/resource-limits-dev.yaml
+
+# Namespace transformation
+namePrefix: ""
+nameSuffix: ""
+
+# Dev-specific ConfigMap patches
+configMapGenerator:
+  - name: lis-dev-extra-config
+    namespace: lis-dev
+    literals:
+      - ENV_BANNER=⚠️ DEV ENVIRONMENT - NOT FOR PRODUCTION USE
+      - ENABLE_PROFILING=true
+      - CORS_ORIGINS=*
+
+# Common labels for dev
+commonLabels:
+  environment: dev
+  team: dev
+
+# Image tags (overridden by CI/CD)
+images:
+  - name: islim/core
+    newTag: dev-latest
+  - name: islim/gateway
+    newTag: dev-latest
+  - name: islim/ui
+    newTag: dev-latest
+  - name: islim/ai-mtec
+    newTag: dev-latest
+  - name: islim/pipeline
+    newTag: dev-latest

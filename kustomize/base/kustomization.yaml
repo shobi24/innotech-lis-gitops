@@ -1,0 +1,33 @@
+# =============================================================================
+# kustomize/base/kustomization.yaml
+# Base resources ที่ทุก environment ใช้ร่วมกัน
+# =============================================================================
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+metadata:
+  name: lis-base
+
+# ชี้ไปยัง Helm chart (kustomize inflateHelmChart)
+helmCharts:
+  - name: lis-chart
+    releaseName: lis
+    namespace: lis
+    version: 1.0.0
+    repo: oci://123456789.dkr.ecr.ap-southeast-1.amazonaws.com/helm
+    valuesFile: ../../helm/lis-chart/values.yaml
+
+# Common resources
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - rbac.yaml
+
+# Common labels ใส่ทุก resource
+commonLabels:
+  app.kubernetes.io/part-of: lis-system
+  managed-by: kustomize
+
+# Common annotations
+commonAnnotations:
+  contact: devops@lis-company.com

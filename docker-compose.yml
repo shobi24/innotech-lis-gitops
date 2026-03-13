@@ -1,0 +1,385 @@
+# =============================================================================
+# docker-compose.yml — Local Development & Hospital Standalone Deployment
+# Usage:
+#   Dev:      docker-compose --env-file .env.dev up -d
+#   Hospital: docker-compose --env-file .env.hospital -f docker-compose.yml up -d
+# =============================================================================
+
+version: '3.9'
+
+# ============================================================
+# NETWORKS
+# ============================================================
+networks:
+  lis-frontend:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/24
+  lis-backend:
+    driver: bridge
+    internal: true   # ไม่สามารถ access จาก host โดยตรง
+    ipam:
+      config:
+        - subnet: 172.20.1.0/24
+  lis-data:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.20.2.0/24
+
+# ============================================================
+# VOLUMES
+# ============================================================
+volumes:
+  rabbitmq-data:
+    driver: local
+  redis-data:
+    driver: local
+  prometheus-data:
+    driver: local
+  grafana-data:
+    driver: local
+  nginx-certs:
+    driver: local
+
+# ============================================================
+# SERVICES
+# ============================================================
+services:
+
+  # ----------------------------------------------------------
+  # NGINX — Reverse Proxy / TLS Termination
+  # ----------------------------------------------------------
+  nginx:
+    image: nginx:1.25-alpine
+    container_name: lis-nginx
+    restart: unless-stopped
+    ports:
+      - "${NGINX_HTTP_PORT:-80}:80"
+      - "${NGINX_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./config/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./config/nginx/sites/:/etc/nginx/conf.d/:ro
+      - nginx-certs:/etc/nginx/certs
+    networks:
+      - lis-frontend
+    depends_on:
+      islim-ui:
+        condition: service_healthy
+      islim-core:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ----------------------------------------------------------
+  # iSLIM CORE — Main LIS Backend (Python 3.11 FastAPI)
+  # ----------------------------------------------------------
+  islim-core:
+    image: ${ECR_REGISTRY:-islim}/core:${CORE_TAG:-latest}
+    container_name: lis-core
+    restart: unless-stopped
+    networks:
+      - lis-frontend
+      - lis-backend
+      - lis-data
+    environment:
+      - ENVIRONMENT=${ENVIRONMENT:-dev}
+      - DB_HOST=${DB_HOST:-sqlserver}
+      - DB_PORT=${DB_PORT:-1433}
+      - DB_NAME=${DB_NAME:-lab}
+      - DB_USERNAME=${DB_USERNAME}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - RABBITMQ_HOST=rabbitmq
+      - RABBITMQ_PORT=5672
+      - RABBITMQ_USERNAME=${RABBITMQ_USERNAME:-lisuser}
+      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASSWORD=${REDIS_PASSWORD}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - DB_POOL_SIZE=${DB_POOL_SIZE:-10}
+      - DB_MAX_OVERFLOW=${DB_MAX_OVERFLOW:-20}
+      - FHIR_ENDPOINT=${FHIR_ENDPOINT:-}
+      - SECRET_KEY=${SECRET_KEY}
+      - AUDIT_LOG_ENABLED=true
+      - TIMEZONE=Asia/Bangkok
+    expose:
+      - "8000"
+    volumes:
+      - ./logs/core:/app/logs
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: '${CORE_CPU_LIMIT:-2.0}'
+          memory: ${CORE_MEM_LIMIT:-2G}
+        reservations:
+          cpus: '0.25'
+          memory: 512M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "100m"
+        max-file: "5"
+
+  # ----------------------------------------------------------
+  # iSLIM GATEWAY — FHIR Gateway / Middleware
+  # ----------------------------------------------------------
+  islim-gateway:
+    image: ${ECR_REGISTRY:-islim}/gateway:${GATEWAY_TAG:-latest}
+    container_name: lis-gateway
+    restart: unless-stopped
+    networks:
+      - lis-frontend
+      - lis-backend
+    environment:
+      - ENVIRONMENT=${ENVIRONMENT:-dev}
+      - ISLIM_CORE_URL=http://islim-core:8000
+      - RABBITMQ_HOST=rabbitmq
+      - RABBITMQ_USERNAME=${RABBITMQ_USERNAME:-lisuser}
+      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
+      - FHIR_VERSION=R4
+      - FHIR_VALIDATE_STRICT=${FHIR_VALIDATE_STRICT:-false}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - SECRET_KEY=${SECRET_KEY}
+      - CORS_ORIGINS=${CORS_ORIGINS:-*}
+    expose:
+      - "5000"
+    depends_on:
+      islim-core:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: '${GATEWAY_CPU_LIMIT:-1.0}'
+          memory: ${GATEWAY_MEM_LIMIT:-1G}
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  # ----------------------------------------------------------
+  # iSLIM UI — Vue.js 2 Frontend (Nginx served)
+  # ----------------------------------------------------------
+  islim-ui:
+    image: ${ECR_REGISTRY:-islim}/ui:${UI_TAG:-latest}
+    container_name: lis-ui
+    restart: unless-stopped
+    networks:
+      - lis-frontend
+    environment:
+      - VUE_APP_API_URL=/api
+      - VUE_APP_GATEWAY_URL=/gateway
+      - VUE_APP_VERSION=${UI_TAG:-dev}
+    expose:
+      - "80"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:80/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+
+  # ----------------------------------------------------------
+  # AI MTEC — AI Processing Service
+  # ----------------------------------------------------------
+  islim-ai:
+    image: ${ECR_REGISTRY:-islim}/ai-mtec:${AI_TAG:-latest}
+    container_name: lis-ai
+    restart: unless-stopped
+    networks:
+      - lis-backend
+    environment:
+      - RABBITMQ_HOST=rabbitmq
+      - RABBITMQ_USERNAME=${RABBITMQ_USERNAME:-lisuser}
+      - RABBITMQ_PASSWORD=${RABBITMQ_PASSWORD}
+      - ISLIM_CORE_URL=http://islim-core:8000
+      - AI_MODEL_PATH=/app/models
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+    expose:
+      - "8081"
+    volumes:
+      - ./models:/app/models:ro   # AI model files (read-only)
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: '${AI_CPU_LIMIT:-4.0}'
+          memory: ${AI_MEM_LIMIT:-8G}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/health"]
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 120s   # AI model loading ช้า
+
+  # ----------------------------------------------------------
+  # DATA PIPELINE — Batch Sync Service
+  # ----------------------------------------------------------
+  data-pipeline:
+    image: ${ECR_REGISTRY:-islim}/pipeline:${PIPELINE_TAG:-latest}
+    container_name: lis-pipeline
+    restart: unless-stopped
+    networks:
+      - lis-data
+    environment:
+      - DB_HOST=${DB_HOST}
+      - DB_NAME=${DB_NAME:-lab}
+      - DB_USERNAME=${DB_USERNAME}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - DB_OUTBOUND_HOST=${DB_OUTBOUND_HOST:-}
+      - PIPELINE_MODE=la_data_bridge_sync
+      - PIPELINE_SCHEDULE=${PIPELINE_SCHEDULE:-*/30 * * * *}
+    depends_on:
+      islim-core:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 2G
+
+  # ----------------------------------------------------------
+  # RABBITMQ — Message Broker
+  # ----------------------------------------------------------
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: lis-rabbitmq
+    restart: unless-stopped
+    hostname: rabbitmq-1
+    networks:
+      - lis-backend
+    environment:
+      - RABBITMQ_DEFAULT_USER=${RABBITMQ_USERNAME:-lisuser}
+      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASSWORD}
+      - RABBITMQ_DEFAULT_VHOST=lis
+      - RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=-rabbit log [{console,[{level,warning}]}]
+    ports:
+      - "${RABBITMQ_MGMT_PORT:-15672}:15672"   # Management UI (internal network only)
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+      - ./config/rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
+      - ./config/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "check_port_connectivity"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 2G
+
+  # ----------------------------------------------------------
+  # REDIS — Session / Cache
+  # ----------------------------------------------------------
+  redis:
+    image: redis:7.2-alpine
+    container_name: lis-redis
+    restart: unless-stopped
+    networks:
+      - lis-backend
+    command: >
+      redis-server
+      --requirepass ${REDIS_PASSWORD}
+      --maxmemory 512mb
+      --maxmemory-policy allkeys-lru
+      --save 60 1000
+      --appendonly yes
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+
+  # ----------------------------------------------------------
+  # PROMETHEUS — Metrics Collection
+  # ----------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v2.50.0
+    container_name: lis-prometheus
+    restart: unless-stopped
+    networks:
+      - lis-frontend
+      - lis-backend
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=30d'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+    volumes:
+      - ./config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./config/prometheus/alerts/:/etc/prometheus/alerts/:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 1G
+
+  # ----------------------------------------------------------
+  # GRAFANA — Dashboards
+  # ----------------------------------------------------------
+  grafana:
+    image: grafana/grafana:10.3.0
+    container_name: lis-grafana
+    restart: unless-stopped
+    networks:
+      - lis-frontend
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-changeme}
+      - GF_SERVER_ROOT_URL=https://${DOMAIN:-localhost}/grafana
+      - GF_DATABASE_TYPE=sqlite3
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./config/grafana/dashboards/:/etc/grafana/provisioning/dashboards/:ro
+      - ./config/grafana/datasources/:/etc/grafana/provisioning/datasources/:ro
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M

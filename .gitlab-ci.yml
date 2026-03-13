@@ -1,0 +1,414 @@
+# =============================================================================
+# .gitlab-ci.yml — LIS Complete CI/CD Pipeline
+# Flow: Test → Build → Push ECR → Deploy (Kustomize update) → ArgoCD Sync
+# =============================================================================
+
+variables:
+  AWS_REGION: "ap-southeast-1"
+  ECR_REGISTRY: "123456789.dkr.ecr.ap-southeast-1.amazonaws.com"
+  DOCKER_DRIVER: overlay2
+  DOCKER_TLS_CERTDIR: "/certs"
+  # Image repositories
+  CORE_IMAGE: "$ECR_REGISTRY/islim/core"
+  GATEWAY_IMAGE: "$ECR_REGISTRY/islim/gateway"
+  UI_IMAGE: "$ECR_REGISTRY/islim/ui"
+  AI_IMAGE: "$ECR_REGISTRY/islim/ai-mtec"
+  PIPELINE_IMAGE: "$ECR_REGISTRY/islim/pipeline"
+  # Kustomize
+  GITOPS_REPO: "https://gitlab-ci-token:${GITOPS_TOKEN}@gitlab.company.com/lis/lis-gitops.git"
+  KUSTOMIZE_VERSION: "5.3.0"
+  ARGOCD_SERVER: "argocd.company.com"
+
+stages:
+  - validate
+  - test
+  - security
+  - build
+  - push
+  - update-manifests
+  - deploy-dev
+  - integration-test
+  - deploy-sit
+  - deploy-uat
+  - deploy-production
+
+# ============================================================
+# TEMPLATES (hidden jobs)
+# ============================================================
+.docker_build_template: &docker_build
+  image: docker:24-dind
+  services:
+    - docker:24-dind
+  before_script:
+    - aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $ECR_REGISTRY
+  tags:
+    - docker
+
+.aws_template: &aws_setup
+  before_script:
+    - aws configure set region $AWS_REGION
+
+.only_main: &only_main
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+.only_release: &only_release
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^\d+\.\d+\.\d+$/'
+
+# ============================================================
+# STAGE 1: VALIDATE
+# ============================================================
+validate:helm:
+  stage: validate
+  image: alpine/helm:3.14.0
+  script:
+    - helm lint helm/lis-chart/ -f helm/lis-chart/values.yaml -f helm/lis-chart/values-dev.yaml
+    - helm lint helm/lis-chart/ -f helm/lis-chart/values.yaml -f helm/lis-chart/values-sit.yaml
+    - helm lint helm/lis-chart/ -f helm/lis-chart/values.yaml -f helm/lis-chart/values-uat.yaml
+    - helm lint helm/lis-chart/ -f helm/lis-chart/values.yaml -f helm/lis-chart/values-production.yaml
+    - echo "✅ Helm chart validation passed"
+  rules:
+    - changes:
+        - helm/**/*
+
+validate:kustomize:
+  stage: validate
+  image: registry.k8s.io/kustomize/kustomize:v5.3.0
+  script:
+    - kustomize build kustomize/overlays/dev
+    - kustomize build kustomize/overlays/sit
+    - kustomize build kustomize/overlays/uat
+    - kustomize build kustomize/overlays/production
+    - echo "✅ Kustomize validation passed"
+  rules:
+    - changes:
+        - kustomize/**/*
+
+validate:argocd:
+  stage: validate
+  image: argoproj/argocd:v2.10.0
+  script:
+    - argocd app diff lis-dev --server $ARGOCD_SERVER --auth-token $ARGOCD_TOKEN --local kustomize/overlays/dev || true
+    - echo "✅ ArgoCD diff check completed"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  allow_failure: true
+
+# ============================================================
+# STAGE 2: TEST
+# ============================================================
+test:unit:core:
+  stage: test
+  image: python:3.11-slim
+  cache:
+    key: "$CI_COMMIT_REF_SLUG-pip"
+    paths:
+      - .pip_cache/
+  before_script:
+    - pip install --cache-dir .pip_cache -r services/islim-core/requirements.txt
+    - pip install --cache-dir .pip_cache pytest pytest-cov pytest-asyncio
+  script:
+    - cd services/islim-core
+    - pytest tests/unit/ -v --cov=app --cov-report=xml --cov-report=term-missing
+    - echo "✅ Unit tests passed"
+  coverage: '/TOTAL.*\s+(\d+%)$/'
+  artifacts:
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: services/islim-core/coverage.xml
+    expire_in: 1 week
+
+test:unit:gateway:
+  stage: test
+  image: python:3.11-slim
+  script:
+    - cd services/islim-gateway
+    - pip install -r requirements.txt pytest pytest-asyncio
+    - pytest tests/unit/ -v
+  allow_failure: false
+
+test:lint:
+  stage: test
+  image: python:3.11-slim
+  script:
+    - pip install ruff black mypy
+    - ruff check services/
+    - black --check services/
+    - echo "✅ Linting passed"
+
+# ============================================================
+# STAGE 3: SECURITY SCANNING
+# ============================================================
+security:sast:
+  stage: security
+  image: returntocorp/semgrep:latest
+  script:
+    - semgrep --config=auto services/ --json --output semgrep-report.json
+    - semgrep --config=auto services/ --error   # fail on high severity
+  artifacts:
+    reports:
+      sast: semgrep-report.json
+  allow_failure: false
+
+security:secrets:
+  stage: security
+  image: trufflesecurity/trufflehog:latest
+  script:
+    - trufflehog git file://. --only-verified --fail
+    - echo "✅ No secrets found in codebase"
+  allow_failure: false
+
+security:dependency:
+  stage: security
+  image: python:3.11-slim
+  script:
+    - pip install safety
+    - safety check -r services/islim-core/requirements.txt
+    - safety check -r services/islim-gateway/requirements.txt
+    - echo "✅ Dependency security check passed"
+  allow_failure: true   # Warning only (ไม่ block)
+
+# ============================================================
+# STAGE 4: BUILD DOCKER IMAGES
+# ============================================================
+build:core:
+  <<: *docker_build
+  stage: build
+  script:
+    - |
+      TAG="${CI_COMMIT_SHORT_SHA}"
+      if [ "$CI_COMMIT_BRANCH" = "main" ]; then
+        ENV_TAG="dev-${TAG}"
+      elif [ "$CI_COMMIT_BRANCH" = "sit" ]; then
+        ENV_TAG="sit-${TAG}"
+      elif [ ! -z "$CI_COMMIT_TAG" ]; then
+        ENV_TAG="${CI_COMMIT_TAG}"
+      fi
+    - |
+      docker build \
+        --build-arg BUILD_DATE=$(date -u +'%Y-%m-%dT%H:%M:%SZ') \
+        --build-arg VCS_REF=$CI_COMMIT_SHA \
+        --build-arg VERSION=${ENV_TAG} \
+        --cache-from $CORE_IMAGE:cache \
+        --tag $CORE_IMAGE:${ENV_TAG} \
+        --tag $CORE_IMAGE:cache \
+        services/islim-core/
+    - docker push $CORE_IMAGE:${ENV_TAG}
+    - docker push $CORE_IMAGE:cache
+    - echo "IMAGE_TAG=${ENV_TAG}" >> build.env
+  artifacts:
+    reports:
+      dotenv: build.env
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^(main|sit|uat)$/ || $CI_COMMIT_TAG'
+
+build:gateway:
+  <<: *docker_build
+  stage: build
+  script:
+    - |
+      TAG="${CI_COMMIT_SHORT_SHA}"
+      docker build \
+        --cache-from $GATEWAY_IMAGE:cache \
+        --tag $GATEWAY_IMAGE:${CI_COMMIT_REF_SLUG}-${TAG} \
+        --tag $GATEWAY_IMAGE:cache \
+        services/islim-gateway/
+    - docker push $GATEWAY_IMAGE:${CI_COMMIT_REF_SLUG}-${TAG}
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^(main|sit|uat)$/ || $CI_COMMIT_TAG'
+
+build:ui:
+  <<: *docker_build
+  stage: build
+  script:
+    - |
+      docker build \
+        --build-arg VUE_APP_API_URL=/api \
+        --build-arg VUE_APP_GATEWAY_URL=/gateway \
+        --cache-from $UI_IMAGE:cache \
+        --tag $UI_IMAGE:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA} \
+        --tag $UI_IMAGE:cache \
+        services/islim-ui/
+    - docker push $UI_IMAGE:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^(main|sit|uat)$/ || $CI_COMMIT_TAG'
+
+# ============================================================
+# STAGE 5: IMAGE SECURITY SCAN
+# ============================================================
+scan:image:core:
+  stage: push
+  image:
+    name: aquasec/trivy:latest
+    entrypoint: [""]
+  script:
+    - trivy image --exit-code 1 --severity CRITICAL --no-progress $CORE_IMAGE:${IMAGE_TAG}
+    - echo "✅ Image security scan passed"
+  needs: ["build:core"]
+  allow_failure: false
+
+# ============================================================
+# STAGE 6: UPDATE KUSTOMIZE MANIFESTS (GitOps)
+# ============================================================
+update-manifests:dev:
+  stage: update-manifests
+  image: registry.k8s.io/kustomize/kustomize:v5.3.0
+  before_script:
+    - apk add git
+    - git config --global user.email "gitlab-ci@company.com"
+    - git config --global user.name "GitLab CI"
+  script:
+    - git clone $GITOPS_REPO gitops-repo
+    - cd gitops-repo
+    - |
+      # Update image tags in kustomize overlay
+      cd kustomize/overlays/dev
+      kustomize edit set image islim/core=${CORE_IMAGE}:dev-${CI_COMMIT_SHORT_SHA}
+      kustomize edit set image islim/gateway=${GATEWAY_IMAGE}:dev-${CI_COMMIT_SHORT_SHA}
+      kustomize edit set image islim/ui=${UI_IMAGE}:dev-${CI_COMMIT_SHORT_SHA}
+    - |
+      git add .
+      git commit -m "ci: update dev image tags to ${CI_COMMIT_SHORT_SHA} [skip ci]"
+      git push origin main
+    - echo "✅ Kustomize manifests updated for DEV"
+  needs: ["build:core", "build:gateway", "build:ui"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+# ============================================================
+# STAGE 7: DEPLOY DEV (ArgoCD Auto-Sync handles this)
+# ============================================================
+deploy:dev:verify:
+  stage: deploy-dev
+  image: argoproj/argocd:v2.10.0
+  script:
+    - |
+      argocd app wait lis-dev \
+        --server $ARGOCD_SERVER \
+        --auth-token $ARGOCD_TOKEN \
+        --timeout 300 \
+        --health
+    - echo "✅ DEV deployment verified healthy"
+  environment:
+    name: dev
+    url: https://lis-dev.internal.company.com
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+# ============================================================
+# STAGE 8: INTEGRATION TESTS
+# ============================================================
+test:integration:
+  stage: integration-test
+  image: python:3.11-slim
+  before_script:
+    - pip install pytest httpx pytest-asyncio
+  script:
+    - |
+      export BASE_URL="https://lis-dev.internal.company.com"
+      pytest tests/integration/ -v --base-url=$BASE_URL
+    - echo "✅ Integration tests passed"
+  needs: ["deploy:dev:verify"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+# ============================================================
+# STAGE 9: DEPLOY SIT (Auto after integration tests pass)
+# ============================================================
+update-manifests:sit:
+  stage: deploy-sit
+  image: registry.k8s.io/kustomize/kustomize:v5.3.0
+  before_script:
+    - apk add git
+    - git config --global user.email "gitlab-ci@company.com"
+    - git config --global user.name "GitLab CI"
+  script:
+    - git clone $GITOPS_REPO gitops-repo
+    - cd gitops-repo/kustomize/overlays/sit
+    - kustomize edit set image islim/core=${CORE_IMAGE}:sit-${CI_COMMIT_SHORT_SHA}
+    - kustomize edit set image islim/gateway=${GATEWAY_IMAGE}:sit-${CI_COMMIT_SHORT_SHA}
+    - kustomize edit set image islim/ui=${UI_IMAGE}:sit-${CI_COMMIT_SHORT_SHA}
+    - git add . && git commit -m "ci: deploy to sit - ${CI_COMMIT_SHORT_SHA} [skip ci]" && git push origin main
+  needs: ["test:integration"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+deploy:sit:sync:
+  stage: deploy-sit
+  image: argoproj/argocd:v2.10.0
+  script:
+    - argocd app sync lis-sit --server $ARGOCD_SERVER --auth-token $ARGOCD_TOKEN --timeout 300
+    - argocd app wait lis-sit --server $ARGOCD_SERVER --auth-token $ARGOCD_TOKEN --health --timeout 300
+    - echo "✅ SIT deployment completed"
+  environment:
+    name: sit
+    url: https://lis-sit.internal.company.com
+  needs: ["update-manifests:sit"]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+# ============================================================
+# STAGE 10: DEPLOY UAT (Manual trigger)
+# ============================================================
+deploy:uat:
+  stage: deploy-uat
+  image: argoproj/argocd:v2.10.0
+  script:
+    - |
+      # อัพเดต image tag เป็น RC version
+      git clone $GITOPS_REPO gitops-repo
+      cd gitops-repo/kustomize/overlays/uat
+      kustomize edit set image islim/core=${CORE_IMAGE}:${CI_COMMIT_TAG}
+      git add . && git commit -m "release: promote ${CI_COMMIT_TAG} to UAT [skip ci]" && git push origin main
+    - argocd app sync lis-uat --server $ARGOCD_SERVER --auth-token $ARGOCD_TOKEN --timeout 600
+    - argocd app wait lis-uat --server $ARGOCD_SERVER --auth-token $ARGOCD_TOKEN --health --timeout 600
+    - echo "✅ UAT deployment completed"
+  environment:
+    name: uat
+    url: https://lis-uat.company.com
+  when: manual       # Manual trigger ต้องการ human approval
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^\d+\.\d+\.\d+-rc\d+$/'
+
+# ============================================================
+# STAGE 11: DEPLOY PRODUCTION (Manual + Protected)
+# ============================================================
+deploy:production:
+  stage: deploy-production
+  image: argoproj/argocd:v2.10.0
+  script:
+    - |
+      echo "🚀 Deploying version ${CI_COMMIT_TAG} to PRODUCTION"
+      # อัพเดต GitOps repo ด้วย production tag
+      git clone $GITOPS_REPO gitops-repo
+      cd gitops-repo/kustomize/overlays/production
+      kustomize edit set image islim/core=${CORE_IMAGE}:${CI_COMMIT_TAG}
+      kustomize edit set image islim/gateway=${GATEWAY_IMAGE}:${CI_COMMIT_TAG}
+      kustomize edit set image islim/ui=${UI_IMAGE}:${CI_COMMIT_TAG}
+      git add .
+      git commit -m "release: deploy ${CI_COMMIT_TAG} to production [skip ci]"
+      git push origin main
+    - |
+      # Manual sync ใน production
+      argocd app sync lis-production \
+        --server $ARGOCD_SERVER \
+        --auth-token $ARGOCD_TOKEN \
+        --timeout 600 \
+        --prune
+    - |
+      argocd app wait lis-production \
+        --server $ARGOCD_SERVER \
+        --auth-token $ARGOCD_TOKEN \
+        --health \
+        --timeout 600
+    - echo "✅ PRODUCTION deployment ${CI_COMMIT_TAG} completed successfully"
+  environment:
+    name: production
+    url: https://lis.company.com
+  when: manual
+  allow_failure: false
+  rules:
+    # เฉพาะ SemVer tags บน protected branch เท่านั้น
+    - if: '$CI_COMMIT_TAG =~ /^\d+\.\d+\.\d+$/ && $CI_COMMIT_REF_PROTECTED == "true"'

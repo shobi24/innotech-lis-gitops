@@ -1,0 +1,175 @@
+{{/*
+  templates/islim-core-deployment.yaml
+  Deployment manifest for iSLIM Core service
+*/}}
+{{- if .Values.islimCore.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "lis-chart.fullname" . }}-core
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "lis-chart.labels" . | nindent 4 }}
+    app.kubernetes.io/component: islim-core
+  annotations:
+    deployment.kubernetes.io/revision: "1"
+spec:
+  {{- if not .Values.islimCore.autoscaling.enabled }}
+  replicas: {{ .Values.islimCore.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "lis-chart.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: islim-core
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0       # Zero-downtime deploy
+  template:
+    metadata:
+      labels:
+        {{- include "lis-chart.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: islim-core
+        version: {{ .Values.islimCore.image.tag | quote }}
+      annotations:
+        {{- toYaml .Values.islimCore.podAnnotations | nindent 8 }}
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secrets.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "lis-chart.serviceAccountName" . }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      {{- if .Values.islimCore.podAntiAffinity }}
+      affinity:
+        podAntiAffinity:
+          {{- toYaml .Values.islimCore.podAntiAffinity | nindent 10 }}
+      {{- end }}
+      containers:
+        - name: islim-core
+          image: "{{ .Values.global.imageRegistry }}/{{ .Values.islimCore.image.repository }}:{{ .Values.islimCore.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.islimCore.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+            - name: metrics
+              containerPort: 9090
+              protocol: TCP
+          env:
+            - name: ENVIRONMENT
+              value: {{ .Values.global.environment | quote }}
+            - name: DB_HOST
+              value: {{ .Values.database.host | quote }}
+            - name: DB_PORT
+              value: {{ .Values.database.port | quote }}
+            - name: DB_NAME
+              value: {{ .Values.database.name | quote }}
+            - name: DB_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.existingSecret }}
+                  key: {{ .Values.database.secretKeys.username }}
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.existingSecret }}
+                  key: {{ .Values.database.secretKeys.password }}
+            - name: RABBITMQ_HOST
+              value: {{ include "lis-chart.rabbitmqHost" . | quote }}
+            - name: RABBITMQ_PORT
+              value: "5672"
+            - name: RABBITMQ_USERNAME
+              value: {{ .Values.rabbitmq.auth.username | quote }}
+            - name: RABBITMQ_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "lis-chart.fullname" . }}-rabbitmq
+                  key: rabbitmq-password
+            - name: REDIS_HOST
+              value: {{ include "lis-chart.redisHost" . | quote }}
+            - name: REDIS_PORT
+              value: "6379"
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "lis-chart.fullname" . }}-redis
+                  key: redis-password
+            {{- range $key, $val := .Values.islimCore.env }}
+            - name: {{ $key }}
+              value: {{ $val | quote }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.islimCore.resources | nindent 12 }}
+          livenessProbe:
+            {{- toYaml .Values.islimCore.livenessProbe | nindent 12 }}
+          readinessProbe:
+            {{- toYaml .Values.islimCore.readinessProbe | nindent 12 }}
+          volumeMounts:
+            - name: config-volume
+              mountPath: /app/config
+              readOnly: true
+            - name: tmp-dir
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: config-volume
+          configMap:
+            name: {{ include "lis-chart.fullname" . }}-config
+        - name: tmp-dir
+          emptyDir: {}
+      terminationGracePeriodSeconds: 60
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+{{- if .Values.islimCore.autoscaling.enabled }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "lis-chart.fullname" . }}-core-hpa
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "lis-chart.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "lis-chart.fullname" . }}-core
+  minReplicas: {{ .Values.islimCore.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.islimCore.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.islimCore.autoscaling.targetCPUUtilizationPercentage }}
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300   # รอ 5 นาทีก่อน scale down
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 60
+{{- end }}
+{{- end }}

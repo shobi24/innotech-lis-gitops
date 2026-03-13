@@ -1,0 +1,285 @@
+{{/* ============================================================
+  templates/configmap.yaml
+  Non-sensitive configuration shared across all services
+  ============================================================ */}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "lis-chart.fullname" . }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "lis-chart.labels" . | nindent 4 }}
+data:
+  ENVIRONMENT: {{ .Values.global.environment | quote }}
+  CLUSTER_DOMAIN: {{ .Values.global.clusterDomain | quote }}
+  FHIR_VERSION: "R4"
+  TIMEZONE: "Asia/Bangkok"
+  PDF_RETENTION_DAYS: "90"
+  RESULT_RETENTION_DAYS: "3650"   # 10 ปี ตามมาตรฐาน Healthcare
+  RABBITMQ_EXCHANGE_GATEWAY: "lab.gateway.exchange"
+  RABBITMQ_EXCHANGE_WORKFLOW: "lab.workflow.exchange"
+  RABBITMQ_EXCHANGE_AI: "lab.ai.exchange"
+  RABBITMQ_EXCHANGE_NOTIFY: "lab.notification.exchange"
+  RABBITMQ_DLX: "lab.dlx.exchange"
+  RABBITMQ_PREFETCH_COUNT: "10"
+  RABBITMQ_MESSAGE_TTL: "300000"      # 5 minutes in ms
+  REDIS_SESSION_TTL: "3600"           # 1 hour
+  AUDIT_LOG_ENABLED: "true"           # PDPA compliance
+  MAX_UPLOAD_SIZE_MB: "50"
+---
+{{/* ============================================================
+  templates/services.yaml
+  ClusterIP Services for all LIS components
+  ============================================================ */}}
+{{- if .Values.islimCore.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "lis-chart.fullname" . }}-core
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "lis-chart.labels" . | nindent 4 }}
+    app.kubernetes.io/component: islim-core
+spec:
+  type: {{ .Values.islimCore.service.type }}
+  ports:
+    - port: {{ .Values.islimCore.service.port }}
+      targetPort: http
+      protocol: TCP
+      name: http
+    - port: 9090
+      targetPort: metrics
+      protocol: TCP
+      name: metrics
+  selector:
+    {{- include "lis-chart.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: islim-core
+{{- end }}
+---
+{{- if .Values.islimGateway.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "lis-chart.fullname" . }}-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "lis-chart.labels" . | nindent 4 }}
+    app.kubernetes.io/component: islim-gateway
+spec:
+  type: {{ .Values.islimGateway.service.type }}
+  ports:
+    - port: {{ .Values.islimGateway.service.port }}
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "lis-chart.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: islim-gateway
+{{- end }}
+---
+{{- if .Values.islimUi.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "lis-chart.fullname" . }}-ui
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "lis-chart.labels" . | nindent 4 }}
+    app.kubernetes.io/component: islim-ui
+spec:
+  type: {{ .Values.islimUi.service.type }}
+  ports:
+    - port: {{ .Values.islimUi.service.port }}
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "lis-chart.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: islim-ui
+{{- end }}
+---
+{{/* ============================================================
+  templates/networkpolicy.yaml
+  Restrict inter-pod traffic (Production & UAT)
+  ============================================================ */}}
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "lis-chart.fullname" . }}-core-netpol
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: islim-core
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Allow from gateway only
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: islim-gateway
+      ports:
+        - port: 8000
+    # Allow from monitoring (Prometheus)
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: monitoring
+      ports:
+        - port: 9090
+  egress:
+    # Allow to database
+    - to: []
+      ports:
+        - port: 1433   # SQL Server
+    # Allow to RabbitMQ
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: rabbitmq
+      ports:
+        - port: 5672
+    # Allow to Redis
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: redis
+      ports:
+        - port: 6379
+    # Allow DNS
+    - to: []
+      ports:
+        - port: 53
+          protocol: UDP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "lis-chart.fullname" . }}-gateway-netpol
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: islim-gateway
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Allow from Nginx Ingress
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              name: ingress-nginx
+      ports:
+        - port: 5000
+    # Allow from external HIS (all for now, tighten with IP blocks)
+    - ports:
+        - port: 5000
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: islim-core
+      ports:
+        - port: 8000
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: rabbitmq
+      ports:
+        - port: 5672
+    - to: []
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 443   # FHIR external calls
+{{- end }}
+---
+{{/* ============================================================
+  templates/pdb.yaml
+  Pod Disruption Budget for HA
+  ============================================================ */}}
+{{- if .Values.podDisruptionBudget.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "lis-chart.fullname" . }}-core-pdb
+  namespace: {{ .Release.Namespace }}
+spec:
+  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "lis-chart.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: islim-core
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "lis-chart.fullname" . }}-gateway-pdb
+  namespace: {{ .Release.Namespace }}
+spec:
+  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "lis-chart.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: islim-gateway
+{{- end }}
+---
+{{/* ============================================================
+  templates/cronjob.yaml
+  Data Pipeline Batch Job
+  ============================================================ */}}
+{{- if .Values.dataPipeline.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "lis-chart.fullname" . }}-pipeline
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "lis-chart.labels" . | nindent 4 }}
+    app.kubernetes.io/component: data-pipeline
+spec:
+  schedule: {{ .Values.dataPipeline.schedule | quote }}
+  concurrencyPolicy: Forbid       # ห้ามรัน Job ซ้อนกัน
+  successfulJobsHistoryLimit: {{ .Values.dataPipeline.successfulJobsHistoryLimit | default 3 }}
+  failedJobsHistoryLimit: {{ .Values.dataPipeline.failedJobsHistoryLimit | default 3 }}
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800   # Timeout 30 นาที
+      template:
+        metadata:
+          labels:
+            {{- include "lis-chart.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: data-pipeline
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: data-pipeline
+              image: "{{ .Values.global.imageRegistry }}/{{ .Values.dataPipeline.image.repository }}:{{ .Values.dataPipeline.image.tag | default .Chart.AppVersion }}"
+              imagePullPolicy: {{ .Values.dataPipeline.image.pullPolicy }}
+              env:
+                - name: ENVIRONMENT
+                  value: {{ .Values.global.environment | quote }}
+                - name: DB_HOST
+                  value: {{ .Values.database.host | quote }}
+                - name: DB_NAME
+                  value: {{ .Values.database.name | quote }}
+                - name: DB_USERNAME
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.database.existingSecret }}
+                      key: {{ .Values.database.secretKeys.username }}
+                - name: DB_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.database.existingSecret }}
+                      key: {{ .Values.database.secretKeys.password }}
+                - name: PIPELINE_MODE
+                  value: "la_data_bridge_sync"
+              resources:
+                {{- toYaml .Values.dataPipeline.resources | nindent 16 }}
+{{- end }}

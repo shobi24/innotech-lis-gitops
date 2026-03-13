@@ -1,0 +1,42 @@
+# =============================================================================
+# kustomize/overlays/uat/kustomization.yaml
+# =============================================================================
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: lis-uat
+
+bases:
+  - ../../base
+
+helmCharts:
+  - name: lis-chart
+    releaseName: lis-uat
+    namespace: lis-uat
+    version: 1.0.0
+    repo: oci://123456789.dkr.ecr.ap-southeast-1.amazonaws.com/helm
+    valuesFile: ../../../helm/lis-chart/values.yaml
+    additionalValuesFiles:
+      - ../../../helm/lis-chart/values-uat.yaml
+
+commonLabels:
+  environment: uat
+
+# UAT ใช้ explicit version tags (ไม่ใช่ latest)
+# Image tags จะถูก update โดย ArgoCD Image Updater
+images:
+  - name: islim/core
+    newName: 123456789.dkr.ecr.ap-southeast-1.amazonaws.com/islim/core
+    newTag: "1.0.0-rc1"   # update โดย ArgoCD Image Updater
+  - name: islim/gateway
+    newName: 123456789.dkr.ecr.ap-southeast-1.amazonaws.com/islim/gateway
+    newTag: "1.0.0-rc1"
+  - name: islim/ui
+    newName: 123456789.dkr.ecr.ap-southeast-1.amazonaws.com/islim/ui
+    newTag: "1.0.0-rc1"
+  - name: islim/ai-mtec
+    newName: 123456789.dkr.ecr.ap-southeast-1.amazonaws.com/islim/ai-mtec
+    newTag: "1.0.0-rc1"
+  - name: islim/pipeline
+    newName: 123456789.dkr.ecr.ap-southeast-1.amazonaws.com/islim/pipeline
+    newTag: "1.0.0-rc1"

@@ -1,0 +1,245 @@
+{
+  "vhosts": [
+    { "name": "lis" }
+  ],
+  "permissions": [
+    {
+      "user": "lisuser",
+      "vhost": "lis",
+      "configure": ".*",
+      "write": ".*",
+      "read": ".*"
+    }
+  ],
+  "exchanges": [
+    {
+      "name": "lab.gateway.exchange",
+      "vhost": "lis",
+      "type": "topic",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "lab.workflow.exchange",
+      "vhost": "lis",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "lab.ai.exchange",
+      "vhost": "lis",
+      "type": "topic",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "lab.notification.exchange",
+      "vhost": "lis",
+      "type": "fanout",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "lab.dlx.exchange",
+      "vhost": "lis",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    }
+  ],
+  "queues": [
+    {
+      "name": "lab.gateway.fhir.request",
+      "vhost": "lis",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-message-ttl": 300000,
+        "x-dead-letter-exchange": "lab.dlx.exchange",
+        "x-dead-letter-routing-key": "dlq",
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "lab.gateway.fhir.observation",
+      "vhost": "lis",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-message-ttl": 300000,
+        "x-dead-letter-exchange": "lab.dlx.exchange",
+        "x-dead-letter-routing-key": "dlq",
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "lab.workflow.pending_pdf",
+      "vhost": "lis",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-message-ttl": 300000,
+        "x-dead-letter-exchange": "lab.dlx.exchange",
+        "x-dead-letter-routing-key": "dlq",
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "lab.workflow.waiting_ai",
+      "vhost": "lis",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-message-ttl": 600000,
+        "x-dead-letter-exchange": "lab.dlx.exchange",
+        "x-dead-letter-routing-key": "dlq",
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "lab.ai.process",
+      "vhost": "lis",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-message-ttl": 1800000,
+        "x-dead-letter-exchange": "lab.dlx.exchange",
+        "x-dead-letter-routing-key": "dlq",
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "lab.ai.notify",
+      "vhost": "lis",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-message-ttl": 300000,
+        "x-dead-letter-exchange": "lab.dlx.exchange",
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "lab.notify.ui",
+      "vhost": "lis",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-message-ttl": 60000,
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "lab.notify.external",
+      "vhost": "lis",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-message-ttl": 60000,
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "lab.dlq",
+      "vhost": "lis",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    }
+  ],
+  "bindings": [
+    {
+      "source": "lab.gateway.exchange",
+      "vhost": "lis",
+      "destination": "lab.gateway.fhir.request",
+      "destination_type": "queue",
+      "routing_key": "fhir.request.#",
+      "arguments": {}
+    },
+    {
+      "source": "lab.gateway.exchange",
+      "vhost": "lis",
+      "destination": "lab.gateway.fhir.observation",
+      "destination_type": "queue",
+      "routing_key": "fhir.observation.#",
+      "arguments": {}
+    },
+    {
+      "source": "lab.workflow.exchange",
+      "vhost": "lis",
+      "destination": "lab.workflow.pending_pdf",
+      "destination_type": "queue",
+      "routing_key": "PENDING_PDF",
+      "arguments": {}
+    },
+    {
+      "source": "lab.workflow.exchange",
+      "vhost": "lis",
+      "destination": "lab.workflow.waiting_ai",
+      "destination_type": "queue",
+      "routing_key": "WAITING_AI",
+      "arguments": {}
+    },
+    {
+      "source": "lab.ai.exchange",
+      "vhost": "lis",
+      "destination": "lab.ai.process",
+      "destination_type": "queue",
+      "routing_key": "ai.process.#",
+      "arguments": {}
+    },
+    {
+      "source": "lab.ai.exchange",
+      "vhost": "lis",
+      "destination": "lab.ai.notify",
+      "destination_type": "queue",
+      "routing_key": "ai.notify.#",
+      "arguments": {}
+    },
+    {
+      "source": "lab.notification.exchange",
+      "vhost": "lis",
+      "destination": "lab.notify.ui",
+      "destination_type": "queue",
+      "routing_key": "",
+      "arguments": {}
+    },
+    {
+      "source": "lab.notification.exchange",
+      "vhost": "lis",
+      "destination": "lab.notify.external",
+      "destination_type": "queue",
+      "routing_key": "",
+      "arguments": {}
+    },
+    {
+      "source": "lab.dlx.exchange",
+      "vhost": "lis",
+      "destination": "lab.dlq",
+      "destination_type": "queue",
+      "routing_key": "dlq",
+      "arguments": {}
+    }
+  ],
+  "policies": [
+    {
+      "vhost": "lis",
+      "name": "ha-all-queues",
+      "pattern": "lab\\..*",
+      "definition": {
+        "ha-mode": "all",
+        "ha-sync-mode": "automatic"
+      },
+      "priority": 0,
+      "apply-to": "queues"
+    }
+  ]
+}

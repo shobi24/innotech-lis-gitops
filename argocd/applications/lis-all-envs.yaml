@@ -1,0 +1,203 @@
+# =============================================================================
+# argocd/applications/lis-dev.yaml
+# ArgoCD Application — DEV Environment
+# Auto-sync เปิด, self-heal เปิด (dev เปลี่ยนเร็ว)
+# =============================================================================
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: lis-dev
+  namespace: argocd
+  labels:
+    environment: dev
+    team: lis
+  annotations:
+    # ArgoCD Image Updater — auto-update image tag จาก ECR
+    argocd-image-updater.argoproj.io/image-list: |
+      core=123456789.dkr.ecr.ap-southeast-1.amazonaws.com/islim/core,
+      gateway=123456789.dkr.ecr.ap-southeast-1.amazonaws.com/islim/gateway,
+      ui=123456789.dkr.ecr.ap-southeast-1.amazonaws.com/islim/ui
+    argocd-image-updater.argoproj.io/core.update-strategy: latest
+    argocd-image-updater.argoproj.io/core.allow-tags: regexp:^dev-.*
+    argocd-image-updater.argoproj.io/write-back-method: git
+    argocd-image-updater.argoproj.io/git-branch: main
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: lis-project
+  source:
+    repoURL: https://gitlab.company.com/lis/lis-gitops.git
+    targetRevision: HEAD
+    path: kustomize/overlays/dev
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: lis-dev
+  syncPolicy:
+    automated:
+      prune: true          # ลบ resource ที่ไม่อยู่ใน Git แล้ว
+      selfHeal: true       # auto-revert manual changes
+      allowEmpty: false
+    syncOptions:
+      - CreateNamespace=true
+      - PrunePropagationPolicy=foreground
+      - PruneLast=true
+      - ApplyOutOfSyncOnly=true
+    retry:
+      limit: 3
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m
+  revisionHistoryLimit: 5
+---
+# =============================================================================
+# argocd/applications/lis-sit.yaml
+# ArgoCD Application — SIT Environment
+# Auto-sync เปิด แต่ prune manual (QA ต้องตรวจสอบก่อน)
+# =============================================================================
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: lis-sit
+  namespace: argocd
+  labels:
+    environment: sit
+    team: lis
+  annotations:
+    argocd-image-updater.argoproj.io/image-list: |
+      core=123456789.dkr.ecr.ap-southeast-1.amazonaws.com/islim/core
+    argocd-image-updater.argoproj.io/core.update-strategy: latest
+    argocd-image-updater.argoproj.io/core.allow-tags: regexp:^sit-.*
+    argocd-image-updater.argoproj.io/write-back-method: git
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: lis-project
+  source:
+    repoURL: https://gitlab.company.com/lis/lis-gitops.git
+    targetRevision: HEAD
+    path: kustomize/overlays/sit
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: lis-sit
+  syncPolicy:
+    automated:
+      prune: false         # ไม่ auto-prune ใน SIT (manual confirm)
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ApplyOutOfSyncOnly=true
+    retry:
+      limit: 3
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 5m
+  revisionHistoryLimit: 10
+---
+# =============================================================================
+# argocd/applications/lis-uat.yaml
+# ArgoCD Application — UAT Environment
+# Manual sync — QA ต้อง approve ก่อน deploy
+# =============================================================================
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: lis-uat
+  namespace: argocd
+  labels:
+    environment: uat
+    team: lis
+  annotations:
+    # Image Updater: อัพเดตเฉพาะ tag ที่ขึ้นต้นด้วย version pattern
+    argocd-image-updater.argoproj.io/image-list: |
+      core=123456789.dkr.ecr.ap-southeast-1.amazonaws.com/islim/core
+    argocd-image-updater.argoproj.io/core.update-strategy: semver
+    argocd-image-updater.argoproj.io/core.allow-tags: regexp:^\d+\.\d+\.\d+-rc\d+$
+    argocd-image-updater.argoproj.io/write-back-method: git
+    notifications.argoproj.io/subscribe.on-sync-succeeded.slack: lis-deployments
+    notifications.argoproj.io/subscribe.on-sync-failed.slack: lis-alerts
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: lis-project
+  source:
+    repoURL: https://gitlab.company.com/lis/lis-gitops.git
+    targetRevision: HEAD
+    path: kustomize/overlays/uat
+  destination:
+    server: https://uat-eks-cluster.company.com
+    namespace: lis-uat
+  syncPolicy:
+    # Manual sync — ไม่มี automated block
+    syncOptions:
+      - CreateNamespace=true
+      - PrunePropagationPolicy=foreground
+      - PruneLast=true
+      - Validate=true
+    retry:
+      limit: 2
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m
+  revisionHistoryLimit: 20
+---
+# =============================================================================
+# argocd/applications/lis-production.yaml
+# ArgoCD Application — Production Environment
+# Manual sync only, strict revision control
+# =============================================================================
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: lis-production
+  namespace: argocd
+  labels:
+    environment: production
+    team: lis
+    criticality: high
+  annotations:
+    # Notify ทุก event สำคัญ
+    notifications.argoproj.io/subscribe.on-sync-succeeded.slack: lis-production-deploys
+    notifications.argoproj.io/subscribe.on-sync-failed.slack: lis-production-alerts
+    notifications.argoproj.io/subscribe.on-sync-failed.pagerduty: lis-oncall
+    notifications.argoproj.io/subscribe.on-health-degraded.pagerduty: lis-oncall
+    # ห้าม Image Updater auto-update ใน production
+    argocd-image-updater.argoproj.io/enabled: "false"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: lis-project
+  source:
+    repoURL: https://gitlab.company.com/lis/lis-gitops.git
+    targetRevision: HEAD       # ใช้ specific commit SHA ตอน release
+    path: kustomize/overlays/production
+  destination:
+    server: https://prod-eks-cluster.company.com
+    namespace: lis-production
+  # NO automated sync for production
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true
+      - PrunePropagationPolicy=foreground
+      - PruneLast=true
+      - Validate=true
+      - RespectIgnoreDifferences=true
+    retry:
+      limit: 1
+      backoff:
+        duration: 60s
+        factor: 1
+        maxDuration: 2m
+  # Ignore differences ที่ ok จะแตกต่าง (เช่น HPA scaling)
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /spec/replicas   # HPA manage replicas
+    - group: autoscaling
+      kind: HorizontalPodAutoscaler
+      jsonPointers:
+        - /status
+  revisionHistoryLimit: 50    # เก็บ history นานสำหรับ audit

@@ -1,0 +1,87 @@
+# =============================================================================
+# argocd/projects/lis-project.yaml
+# ArgoCD Project — จำกัด scope ของ Application ใน LIS ecosystem
+# =============================================================================
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: lis-project
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  description: "LIS (Laboratory Information System) & Middleware Project"
+
+  # Source repos ที่อนุญาต
+  sourceRepos:
+    - "https://gitlab.company.com/lis/lis-gitops.git"
+    - "oci://123456789.dkr.ecr.ap-southeast-1.amazonaws.com/helm"
+
+  # Destination clusters และ namespaces ที่อนุญาต
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: lis-dev
+    - server: https://kubernetes.default.svc
+      namespace: lis-sit
+    - server: https://sit-eks-cluster.company.com
+      namespace: lis-sit
+    - server: https://uat-eks-cluster.company.com
+      namespace: lis-uat
+    - server: https://prod-eks-cluster.company.com
+      namespace: lis-production
+
+  # อนุญาต Kubernetes resource types
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    - group: "rbac.authorization.k8s.io"
+      kind: ClusterRole
+    - group: "rbac.authorization.k8s.io"
+      kind: ClusterRoleBinding
+
+  namespaceResourceWhitelist:
+    - group: "*"
+      kind: "*"
+
+  # Roles for team members
+  roles:
+    - name: dev-team
+      description: "Developer access - read only production, full access dev/sit"
+      policies:
+        - p, proj:lis-project:dev-team, applications, get, lis-project/*, allow
+        - p, proj:lis-project:dev-team, applications, sync, lis-project/lis-dev, allow
+        - p, proj:lis-project:dev-team, applications, sync, lis-project/lis-sit, allow
+        - p, proj:lis-project:dev-team, applications, action/*, lis-project/lis-dev, allow
+      groups:
+        - "gitlab:lis-developers"
+
+    - name: devops-team
+      description: "DevOps full access to all environments"
+      policies:
+        - p, proj:lis-project:devops-team, applications, *, lis-project/*, allow
+        - p, proj:lis-project:devops-team, repositories, *, *, allow
+      groups:
+        - "gitlab:lis-devops"
+
+    - name: qa-team
+      description: "QA access - sync UAT only"
+      policies:
+        - p, proj:lis-project:qa-team, applications, get, lis-project/*, allow
+        - p, proj:lis-project:qa-team, applications, sync, lis-project/lis-uat, allow
+      groups:
+        - "gitlab:lis-qa"
+
+  # Sync Windows — ป้องกัน deploy ในเวลาที่ไม่เหมาะสม
+  syncWindows:
+    - kind: deny
+      schedule: "0 22 * * 1-5"   # ห้าม deploy หลัง 22:00 วันธรรมดา
+      duration: 8h
+      applications:
+        - "lis-production"
+      manualSync: false
+    - kind: allow
+      schedule: "0 8 * * 1-5"    # อนุญาต deploy 08:00-22:00 วันธรรมดา
+      duration: 14h
+      applications:
+        - "lis-production"
+      manualSync: true            # manual sync allowed anytime

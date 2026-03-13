@@ -1,0 +1,167 @@
+# =============================================================================
+# values-production.yaml — Production Environment
+# คุณสมบัติ: HA, multi-replica, strict security, PDB enabled, no debug
+# =============================================================================
+
+global:
+  imageRegistry: "123456789.dkr.ecr.ap-southeast-1.amazonaws.com"
+  environment: production
+  storageClass: "gp3"
+
+islimCore:
+  replicaCount: 3
+  image:
+    tag: ""                  # MUST set explicit tag via ArgoCD/Helm --set
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "1Gi"
+    limits:
+      cpu: "2000m"
+      memory: "4Gi"
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+  env:
+    LOG_LEVEL: "ERROR"
+    DB_POOL_SIZE: "20"
+    DB_MAX_OVERFLOW: "40"
+    ENABLE_SWAGGER: "false"
+    FHIR_ENDPOINT: "https://his.hospital.com/fhir"
+    SENTRY_DSN: ""           # set via ExternalSecret
+  podAntiAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      - labelSelector:
+          matchExpressions:
+            - key: app
+              operator: In
+              values: ["islim-core"]
+        topologyKey: "kubernetes.io/hostname"   # กระจาย pod ไปคนละ node
+
+islimGateway:
+  replicaCount: 3
+  image:
+    tag: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "1Gi"
+    limits:
+      cpu: "2000m"
+      memory: "2Gi"
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+  env:
+    LOG_LEVEL: "ERROR"
+    FHIR_VALIDATE_STRICT: "true"
+
+islimUi:
+  replicaCount: 3
+  image:
+    tag: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+
+aiMtec:
+  replicaCount: 3
+  image:
+    tag: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: "2000m"
+      memory: "4Gi"
+    limits:
+      cpu: "4000m"
+      memory: "8Gi"
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 60
+
+dataPipeline:
+  schedule: "*/30 * * * *"
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+
+rabbitmq:
+  replicaCount: 3           # 3-node cluster (Quorum Queues)
+  clustering:
+    enabled: true
+  persistence:
+    size: 20Gi
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "1Gi"
+    limits:
+      cpu: "2000m"
+      memory: "4Gi"
+
+redis:
+  architecture: replication
+  master:
+    persistence:
+      size: 10Gi
+  replica:
+    replicaCount: 2
+
+ingress:
+  className: "nginx"
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    nginx.ingress.kubernetes.io/rate-limit: "200"
+    nginx.ingress.kubernetes.io/rate-limit-burst-multiplier: "5"
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+  hosts:
+    - host: lis.company.com
+      paths:
+        - path: /
+          pathType: Prefix
+          service: islimUi
+        - path: /api
+          pathType: Prefix
+          service: islimCore
+        - path: /gateway
+          pathType: Prefix
+          service: islimGateway
+  tls:
+    - secretName: lis-prod-tls
+      hosts:
+        - lis.company.com
+
+database:
+  host: "prod-lis-db.xxxxxxxx.ap-southeast-1.rds.amazonaws.com"
+  port: 1433
+  name: "lab"
+  existingSecret: "db-secret-prod"
+
+monitoring:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+    interval: 15s
+    scrapeTimeout: 10s
+
+networkPolicy:
+  enabled: true             # Strict network isolation
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 2           # ต้องมี pod available อย่างน้อย 2 ตัวตลอดเวลา
